@@ -34,6 +34,11 @@ INDEX_HTML = DOCS_DIR / "index.html"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
+DEEPSEEK_API_URL = os.environ.get(
+    "DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions"
+)
 KAKAO_REST_API_KEY = os.environ.get("KAKAO_REST_API_KEY", "")
 KAKAO_CLIENT_SECRET = os.environ.get("KAKAO_CLIENT_SECRET", "")
 KAKAO_REFRESH_TOKEN = os.environ.get("KAKAO_REFRESH_TOKEN", "")
@@ -142,17 +147,9 @@ def pick_topic_hint(subject: Subject) -> str:
     return subject.hints[day % len(subject.hints)]
 
 
-def generate_daily_content(subject: Subject) -> dict[str, Any]:
-    if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY 환경변수가 필요합니다.")
-
-    # JSON schema 응답은 v1beta에서만 지원 (google-genai 최신 기본값 v1은 거부함)
-    client = genai.Client(
-        api_key=GEMINI_API_KEY,
-        http_options=types.HttpOptions(api_version="v1beta"),
-    )
+def build_prompt(subject: Subject) -> str:
     past_topics = "\n".join(f"- {lesson['topic']}" for lesson in load_lessons(subject)) or "- (없음)"
-    prompt = f"""당신은 {subject.role}입니다.
+    return f"""당신은 {subject.role}입니다.
 오늘 날짜: {date_label(seoul_today().isoformat())}
 주제 힌트: {pick_topic_hint(subject)}
 
@@ -167,8 +164,19 @@ JSON으로 작성하세요.
 4. answer: O 또는 X만
 5. explanation: 근거 포함 해설 2~4문장
 한국어, 아침 복습용으로 명확하게.
+키는 topic, summary, quiz, answer, explanation 만 쓰고 다른 텍스트는 넣지 마세요.
 """
 
+
+def generate_with_gemini(subject: Subject, prompt: str) -> dict[str, Any]:
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY가 없습니다.")
+
+    # JSON schema 응답은 v1beta에서만 지원 (google-genai 최신 기본값 v1은 거부함)
+    client = genai.Client(
+        api_key=GEMINI_API_KEY,
+        http_options=types.HttpOptions(api_version="v1beta"),
+    )
     response = client.models.generate_content(
         model=GEMINI_MODEL,
         contents=prompt,
@@ -189,6 +197,68 @@ JSON으로 작성하세요.
     if not response.text:
         raise RuntimeError("Gemini 응답이 비어 있습니다.")
     return DailyContent.model_validate_json(response.text).model_dump()
+
+
+def generate_with_deepseek(subject: Subject, prompt: str) -> dict[str, Any]:
+    if not DEEPSEEK_API_KEY:
+        raise RuntimeError("DEEPSEEK_API_KEY가 없습니다.")
+
+    resp = requests.post(
+        DEEPSEEK_API_URL,
+        headers={
+            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": DEEPSEEK_MODEL,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You output only valid JSON matching the requested schema.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.65,
+            "response_format": {"type": "json_object"},
+        },
+        timeout=90,
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"DeepSeek 실패 ({resp.status_code}): {resp.text[:300]}")
+    payload = resp.json()
+    try:
+        text = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"DeepSeek 응답 형식 오류: {payload}") from exc
+    if not text:
+        raise RuntimeError("DeepSeek 응답이 비어 있습니다.")
+    return DailyContent.model_validate_json(text).model_dump()
+
+
+def generate_daily_content(subject: Subject) -> dict[str, Any]:
+    if not GEMINI_API_KEY and not DEEPSEEK_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY 또는 DEEPSEEK_API_KEY 환경변수가 필요합니다.")
+
+    prompt = build_prompt(subject)
+    gemini_error: Exception | None = None
+
+    if GEMINI_API_KEY:
+        try:
+            data = generate_with_gemini(subject, prompt)
+            print("콘텐츠 생성: Gemini")
+            return data
+        except Exception as exc:  # noqa: BLE001
+            gemini_error = exc
+            print(f"[안내] Gemini 실패 → DeepSeek 시도: {exc}")
+
+    if not DEEPSEEK_API_KEY:
+        raise RuntimeError(
+            f"Gemini 실패했고 DEEPSEEK_API_KEY도 없습니다: {gemini_error}"
+        ) from gemini_error
+
+    data = generate_with_deepseek(subject, prompt)
+    print("콘텐츠 생성: DeepSeek")
+    return data
 
 
 # ---------------------------------------------------------------- lessons
