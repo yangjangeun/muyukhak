@@ -34,10 +34,12 @@ INDEX_HTML = DOCS_DIR / "index.html"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
-DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "deepseek-chat")
-DEEPSEEK_API_URL = os.environ.get(
-    "DEEPSEEK_API_URL", "https://api.deepseek.com/chat/completions"
+DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+# GitHub Secrets에 빈 DEEPSEEK_MODEL이 있으면 "" 로 들어와 기본값을 덮어쓰므로 or 사용
+DEEPSEEK_MODEL = os.environ.get("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
+DEEPSEEK_API_URL = (
+    os.environ.get("DEEPSEEK_API_URL", "").strip()
+    or "https://api.deepseek.com/chat/completions"
 )
 KAKAO_REST_API_KEY = os.environ.get("KAKAO_REST_API_KEY", "")
 KAKAO_CLIENT_SECRET = os.environ.get("KAKAO_CLIENT_SECRET", "")
